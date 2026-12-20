@@ -1,8 +1,10 @@
-import {expect, test} from 'bun:test'
+import {expect, test as anyTest} from 'bun:test'
 import {linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync} from 'node:fs'
 import {readFile, readdir, stat, writeFile} from 'node:fs/promises'
 import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
+
+const test = anyTest.skipIf(!Bun.which('zig'))
 
 async function run(command: string[], cwd: string, input?: string, env?: Record<string, string>) {
  const proc = Bun.spawn(command, {cwd, env: {...process.env, ...env}, stdin: input === undefined ? 'ignore' : 'pipe', stdout: 'pipe', stderr: 'pipe'})

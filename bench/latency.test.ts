@@ -139,7 +139,7 @@ test('new low-level controls are independently registered rather than hidden in 
  for (const control of ['TIA_STREAM_FLUSH', 'TIA_STREAM_DELTA_CHARS', 'TIA_STREAM_OUTPUT_CHARS', 'TIA_STREAM_CONTROL_DELAY_MS']) expect(Object.values(parameters).some(p => p.control === control && p.values.length > 1)).toBe(true)
 })
 
-test('stock identity verifies the published Node entry and rejects substitutions', () => {
+test.skipIf(!Bun.which('node'))('stock identity verifies the published Node entry and rejects substitutions', () => {
  const work = mkdtempSync(join(tmpdir(), 'tia-stock-identity-'))
  try {
   mkdirSync(join(work, 'dist/bun'), {recursive: true})
