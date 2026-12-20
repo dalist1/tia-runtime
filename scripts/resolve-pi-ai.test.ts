@@ -43,6 +43,19 @@ test('rejects the resolved version mismatch instead of substituting an unrelated
  }
 })
 
+test('accepts the pi-ai version that pi-coding-agent declares, whatever its own version', () => {
+ const f = fixture()
+ try {
+  writeFileSync(join(f.pi, 'package.json'), JSON.stringify({name: '@earendil-works/pi-coding-agent', version: '0.87.1', dependencies: {'@earendil-works/pi-ai': '^0.90.0'}}))
+  const directory = f.ai(false, '0.90.3')
+  expect(resolvePiAi(f.pi)).toEqual({directory, version: '0.90.3', entry: join(directory, 'dist/index.js')})
+  f.ai(false, '0.87.1')
+  expect(() => resolvePiAi(f.pi)).toThrow('does not match')
+ } finally {
+  f.cleanup()
+ }
+})
+
 test('rejects a missing dependency and an invalid caller manifest', () => {
  const f = fixture()
  try {

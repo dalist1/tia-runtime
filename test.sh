@@ -94,7 +94,7 @@ assert.equal(createHash("sha256").update(fs.readFileSync(root+"/bin/pi")).digest
 if(expected==="lazy-jiti")assert(fs.existsSync(meta.companion.entry),"Missing Jiti companion");
 const pkg=fs.readFileSync(root+"/pi-package-dir.txt","utf8").trim(), ai=fs.readFileSync(root+"/pi-ai-package-dir.txt","utf8").trim();
 assert.equal(fs.realpathSync(Bun.resolveSync("@earendil-works/pi-ai",pkg)),fs.realpathSync(Bun.resolveSync("@earendil-works/pi-ai",ai)),"Slim dependency differs from the full runtime");
-assert.equal(JSON.parse(fs.readFileSync(ai+"/package.json","utf8")).version,meta.piVersion,"Unsynchronized pi-ai dependency");
+assert(Bun.semver.satisfies(JSON.parse(fs.readFileSync(ai+"/package.json","utf8")).version,JSON.parse(fs.readFileSync(pkg+"/package.json","utf8")).dependencies["@earendil-works/pi-ai"]),"pi-ai does not match what pi-coding-agent declares");
 ' "${G}"
 EXPECTED_PI_VERSION="${TIA_PI_PACKAGE_VERSION:-latest}"
 HOST_PI_MANIFEST="${BUN_INSTALL:-${HOME}/.bun}/install/global/node_modules/@earendil-works/pi-coding-agent/package.json"
@@ -103,7 +103,7 @@ if [[ -z "${TIA_PI_PACKAGE_VERSION:-}" && -f "${HOST_PI_MANIFEST}" ]]; then
 	tia status | grep -Eq "pi source:[[:space:]]+host"
 fi
 if [[ "${EXPECTED_PI_VERSION}" == "latest" ]]; then
-	EXPECTED_PI_VERSION="$(npm view @earendil-works/pi-coding-agent time --json | bun -e 'const t=JSON.parse(await Bun.stdin.text());console.log(Object.entries(t).filter(([v])=>/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(v)).sort((a,b)=>Date.parse(b[1])-Date.parse(a[1]))[0][0])')"
+	EXPECTED_PI_VERSION="$(bun info @earendil-works/pi-coding-agent time --json | bun -e 'const t=JSON.parse(await Bun.stdin.text());console.log(Object.entries(t).filter(([v])=>/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(v)).sort((a,b)=>Date.parse(b[1])-Date.parse(a[1]))[0][0])')"
 fi
 [[ "$(bun -e 'console.log(require(process.argv[1]).version)' "${PI_PACKAGE_DIR}/package.json")" == "${EXPECTED_PI_VERSION}" ]]
 [[ -x "${G}/bin/pi-stream-fast" ]]

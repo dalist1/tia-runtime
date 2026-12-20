@@ -529,14 +529,6 @@ export async function planClassicEdits(cwd: string, edits: ClassicEdit[], readTe
  return planned
 }
 
-const readSchema = Type.Object({
- path: Type.String({description: 'Path to the file to read (relative or absolute)'}),
- offset: Type.Optional(Type.Integer({minimum: 1, description: 'Line number to start reading from (1-indexed)'})),
- limit: Type.Optional(Type.Integer({minimum: 1, description: 'Maximum number of lines to read'}))
-})
-
-const writeSchema = Type.Object({path: Type.String({description: 'Path to the file to write (relative or absolute)'}), content: Type.String({description: 'Content to write to the file'})})
-
 const replacementEditSchema = Type.Object({oldText: Type.String({description: 'Exact text for one targeted replacement. It must be unique in the original file and must not overlap with another edit.'}), newText: Type.String({description: 'Replacement text for this targeted edit.'})})
 const multiReplacementEditSchema = Type.Object({path: Type.Optional(Type.String({description: 'Path for this edit. Inherits top-level path when omitted.'})), oldText: Type.String({description: 'Exact text for one targeted replacement.'}), newText: Type.String({description: 'Replacement text for this targeted edit.'})})
 
@@ -548,8 +540,6 @@ const editSchema = Type.Object({
  oldText: Type.Optional(Type.String({description: 'Deprecated compatibility field. Prefer edits[].oldText.'})),
  newText: Type.Optional(Type.String({description: 'Deprecated compatibility field. Prefer edits[].newText.'}))
 })
-
-const bashSchema = Type.Object({command: Type.String({description: 'Bash command to execute'}), timeout: Type.Optional(Type.Number({description: 'Timeout in seconds (optional, no default timeout)'}))})
 
 function expandPath(path: string) {
  if (path === '~') {
@@ -967,6 +957,23 @@ export async function planPatch(cwd: string, patchText: string, readText: (absol
 
 function textResult(text: string, details: any = undefined) {
  return {content: [{type: 'text' as const, text}], details}
+}
+
+function acceptsText(schema: any) {
+ return schema?.type === 'string' || (Array.isArray(schema?.anyOf) && schema.anyOf.some((option: any) => option?.type === 'string'))
+}
+
+function takesOnly(schema: any, names: string[]) {
+ return Object.keys(schema?.properties ?? {}).every(name => names.includes(name))
+}
+
+function lineNumber(value: unknown) {
+ return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1)
+}
+
+function acceptsKeys(schema: any, keys: string[]) {
+ const properties = schema?.type === 'object' ? schema.properties : undefined
+ return !!properties && keys.every(key => key in properties) && (schema.required ?? []).every((key: string) => keys.includes(key))
 }
 
 function emitTextUpdate(onUpdate: ToolUpdateFn, text: string, details: any = undefined) {
@@ -1706,38 +1713,34 @@ export default function (pi: ExtensionAPI) {
  const stockRead = createReadToolDefinition(process.cwd())
  const stockWrite = createWriteToolDefinition(process.cwd())
  const stockBash = createBashToolDefinition(process.cwd())
+ const readStructured = acceptsText(stockRead.outputSchema)
+ const bashStructured = acceptsKeys(stockBash.outputSchema, ['output', 'truncated', 'exit_code', 'wall_time_seconds'])
 
- pi.registerTool({
-  name: 'read',
-  label: 'read',
-  description: 'Read text with an in-process windowed byte scanner, or images as attachments. Supports offset/limit windows and returns truncated output with continuation hints.',
-  parameters: readSchema,
-  renderShell: stockRead.renderShell,
-  renderCall: stockRead.renderCall,
-  renderResult: stockRead.renderResult,
-  async execute(_toolCallId, params, signal, onUpdate, ctx) {
-   const typedOnUpdate: ToolUpdateFn = onUpdate
-   try {
-    return await fastRead(ctx.cwd, params.path, params.offset, params.limit, signal, typedOnUpdate)
-   } catch (error) {
-    if (!(error instanceof ImageReadRequired)) throw error
-    return stockRead.execute(_toolCallId, params, signal, onUpdate, ctx)
+ if (takesOnly(stockRead.parameters, ['path', 'offset', 'limit']))
+  pi.registerTool({
+   ...stockRead,
+   outputSchema: readStructured ? stockRead.outputSchema : undefined,
+   async execute(toolCallId, params, signal, onUpdate, ctx) {
+    if (!lineNumber(params.offset) || !lineNumber(params.limit)) return stockRead.execute(toolCallId, params, signal, onUpdate, ctx)
+    const typedOnUpdate: ToolUpdateFn = onUpdate
+    try {
+     const result = await fastRead(ctx.cwd, params.path, params.offset, params.limit, signal, typedOnUpdate)
+     return readStructured ? {...result, structuredContent: result.content[0].text} : result
+    } catch (error) {
+     if (!(error instanceof ImageReadRequired)) throw error
+     return stockRead.execute(toolCallId, params, signal, onUpdate, ctx)
+    }
    }
-  }
- })
+  })
 
- pi.registerTool({
-  name: 'write',
-  label: 'write',
-  description: 'Write content with byte-for-byte read-back verification. Regular files use atomic temp-file + rename; symlinks are written through without replacing the link.',
-  parameters: writeSchema,
-  renderShell: stockWrite.renderShell,
-  renderCall: stockWrite.renderCall,
-  renderResult: stockWrite.renderResult,
-  async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-   return fastWrite(ctx.cwd, params.path, params.content, signal)
-  }
- })
+ if (takesOnly(stockWrite.parameters, ['path', 'content']))
+  pi.registerTool({
+   ...stockWrite,
+   outputSchema: undefined,
+   async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+    return fastWrite(ctx.cwd, params.path, params.content, signal)
+   }
+  })
 
  pi.registerTool({
   name: 'edit',
@@ -1776,17 +1779,14 @@ export default function (pi: ExtensionAPI) {
  })
 
  pi.registerTool({
-  name: 'bash',
-  label: 'bash',
-  description: 'Execute bash commands with fast paths for common file drain/copy/remove commands and a stock fallback for everything else.',
-  parameters: bashSchema,
-  renderShell: stockBash.renderShell,
-  renderCall: stockBash.renderCall,
-  renderResult: stockBash.renderResult,
+  ...stockBash,
+  outputSchema: bashStructured ? stockBash.outputSchema : undefined,
   async execute(toolCallId, params, signal, onUpdate, ctx) {
    const typedOnUpdate: ToolUpdateFn = onUpdate
-   if (params.timeout === undefined && (await tryOptimizedBash(ctx.cwd, params.command, signal, typedOnUpdate))) {
-    return textResult('(no output)')
+   const started = performance.now()
+   if (Object.keys(params).every(name => name === 'command') && (await tryOptimizedBash(ctx.cwd, params.command, signal, typedOnUpdate))) {
+    const result = textResult('(no output)')
+    return bashStructured ? {...result, structuredContent: {output: '', truncated: false, exit_code: 0, wall_time_seconds: Math.round((performance.now() - started) / 100) / 10}} : result
    }
 
    const fastDir = fastToolsDir()

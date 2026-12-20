@@ -1,9 +1,55 @@
 import {expect, test} from 'bun:test'
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {readFile, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {applyPlannedEdits, combinedEditDiff, duplicateEditError, editToolDescription, editToolPromptSnippet, fastEdit, missingEditError, planClassicEdits, planOptimizedBash, planPatch} from './fast-tools-extension'
+import {createBashToolDefinition, createReadToolDefinition, createWriteToolDefinition} from '@earendil-works/pi-coding-agent'
+import fastTools, {applyPlannedEdits, combinedEditDiff, duplicateEditError, editToolDescription, editToolPromptSnippet, fastEdit, missingEditError, planClassicEdits, planOptimizedBash, planPatch} from './fast-tools-extension'
+
+function registeredTools() {
+ const tools: Record<string, any> = {}
+ const api: any = {registerTool: (tool: any) => void (tools[tool.name] = tool)}
+ fastTools(api)
+ return tools
+}
+
+test('read, write and bash keep every stock field they do not replace', () => {
+ const tools = registeredTools()
+ const stock: Record<string, any> = {read: createReadToolDefinition(process.cwd()), write: createWriteToolDefinition(process.cwd()), bash: createBashToolDefinition(process.cwd())}
+ for (const [name, definition] of Object.entries(stock)) {
+  expect(definition.promptSnippet).toBeString()
+  for (const [key, value] of Object.entries(definition)) {
+   if (key === 'description' || key === 'parameters') expect(tools[name][key]).toBeDefined()
+   else if (typeof value === 'function') expect(tools[name][key]).toBeFunction()
+   else expect(tools[name][key]).toEqual(value)
+  }
+  expect(Object.keys(tools[name].parameters.properties)).toEqual(Object.keys(definition.parameters.properties))
+ }
+ expect(tools.write.outputSchema).toBeUndefined()
+})
+
+test('read and bash return the structured result that the stock output schema declares', async () => {
+ const tools = registeredTools()
+ const dir = mkdtempSync(join(tmpdir(), 'tia-structured-'))
+ try {
+  const path = join(dir, 'note.txt')
+  writeFileSync(path, 'one\ntwo\n')
+  const read = await tools.read.execute('read', {path}, undefined, undefined, {cwd: dir})
+  expect(read.structuredContent).toBe('one\ntwo\n')
+  expect(read.structuredContent).toBe(read.content[0].text)
+
+  const fast = await tools.bash.execute('fast', {command: `rm ${path}`}, undefined, undefined, {cwd: dir})
+  expect(existsSync(path)).toBe(false)
+  expect(fast.content[0].text).toBe('(no output)')
+  expect(fast.structuredContent).toEqual({output: '', truncated: false, exit_code: 0, wall_time_seconds: expect.any(Number)})
+  expect(tools.bash.outputSchema.required.every((key: string) => key in fast.structuredContent)).toBe(true)
+
+  const stock = await tools.bash.execute('stock', {command: 'printf stock-output; exit 3'}, undefined, undefined, {cwd: dir})
+  expect(stock.structuredContent).toMatchObject({output: 'stock-output', truncated: false, exit_code: 3})
+ } finally {
+  rmSync(dir, {recursive: true, force: true})
+ }
+})
 
 test('edit diagnostics explain indentation-only exact-match failures', () => {
  const content = 'function render() {\n\tfields.push({label:"skills",value:"—"});\n\tfields.push({label:"spawning",value:"false"});\n}\n'

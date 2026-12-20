@@ -12,8 +12,9 @@ export function resolvePiAi(packageDir: string) {
   if (existsSync(path)) {
    const manifest = JSON.parse(readFileSync(path, 'utf8'))
    if (manifest.name === '@earendil-works/pi-ai') {
-    if (manifest.version !== pi.version) throw new Error(`Resolved pi-ai ${manifest.version} does not match pi-coding-agent ${pi.version}; install a synchronized package set`)
-    return {directory, version: pi.version, entry}
+    const range = pi.dependencies?.['@earendil-works/pi-ai'] ?? pi.version
+    if (!Bun.semver.satisfies(manifest.version, range)) throw new Error(`Resolved pi-ai ${manifest.version} does not match the ${range} that pi-coding-agent ${pi.version} requires; reinstall its package set`)
+    return {directory, version: manifest.version, entry}
    }
   }
   const parent = dirname(directory)

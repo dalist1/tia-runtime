@@ -2,7 +2,7 @@ import {afterEach, expect, test} from 'bun:test'
 import {lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
-import {fastToolsPolicy, selectPi} from './runtime-build.ts'
+import {fastToolsPolicy, hostPiVersions, piPackageSet, selectPi} from './runtime-build.ts'
 import {isolateResourceSource} from './runtime-resources.ts'
 import {shellQuote} from './runtime-store.ts'
 
@@ -229,4 +229,28 @@ test('the Pi version follows the host Pi unless explicitly pinned', () => {
  expect(selectPi(root, {...env, PI_PACKAGE_DIR: join(root, 'generations/g/bin')})).toMatchObject({source: 'host'})
  expect(selectPi(root, {...env, PI_PACKAGE_DIR: pkg(join(home, 'other'), '2.0.0')})).toEqual({requested: '2.0.0', source: 'PI_PACKAGE_DIR'})
  expect(selectPi(root, {...env, TIA_PI_PACKAGE_VERSION: '1.2.3'})).toEqual({requested: '1.2.3', source: 'pinned'})
+})
+
+test('the Pi package set is whatever pi-coding-agent declares, at the versions actually installed', () => {
+ const root = mkdtempSync(join(tmpdir(), 'tia-package-set-'))
+ homes.push(root)
+ const pkg = (path: string, name: string, version: string, dependencies: Record<string, string> = {}) => {
+  const directory = join(root, 'node_modules', path)
+  mkdirSync(directory, {recursive: true})
+  writeFileSync(join(directory, 'package.json'), JSON.stringify({name: `@earendil-works/${name}`, version, dependencies}))
+ }
+ pkg('@earendil-works/pi-coding-agent', 'pi-coding-agent', '2.0.0', {'@earendil-works/pi-ai': '2.0.0', '@earendil-works/pi-mcp': '^1.4.0', chalk: '6.0.0'})
+ pkg('@earendil-works/pi-ai', 'pi-ai', '2.0.0', {'@earendil-works/pi-schema': '2.0.0'})
+ pkg('@earendil-works/pi-mcp', 'pi-mcp', '1.5.2', {'@earendil-works/pi-schema': '^1.0.0'})
+ pkg('@earendil-works/pi-schema', 'pi-schema', '2.0.0')
+ pkg('@earendil-works/pi-mcp/node_modules/@earendil-works/pi-schema', 'pi-schema', '1.9.0')
+ pkg('@earendil-works/pi-server', 'pi-server', '1.1.0')
+ expect(piPackageSet(root)).toEqual({'@earendil-works/pi-ai': '2.0.0', '@earendil-works/pi-coding-agent': '2.0.0', '@earendil-works/pi-mcp': '1.5.2', '@earendil-works/pi-mcp/node_modules/@earendil-works/pi-schema': '1.9.0', '@earendil-works/pi-schema': '2.0.0'})
+ const host = join(root, 'node_modules/@earendil-works/pi-coding-agent')
+ expect(hostPiVersions(host)).toEqual({'@earendil-works/pi-ai': '2.0.0', '@earendil-works/pi-mcp': '1.5.2'})
+ pkg('@earendil-works/pi-ai', 'pi-ai', '2.0.1', {'@earendil-works/pi-schema': '2.0.0'})
+ expect(() => piPackageSet(root)).toThrow('requires @earendil-works/pi-ai@2.0.0, but 2.0.1 is installed')
+ expect(hostPiVersions(host)).toBeUndefined()
+ pkg('@earendil-works/pi-ai', 'pi-ai', '2.0.0', {'@earendil-works/pi-tui': '2.0.0'})
+ expect(() => piPackageSet(root)).toThrow('requires @earendil-works/pi-tui, which is not installed')
 })

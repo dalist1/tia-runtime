@@ -34,11 +34,11 @@ test('buildStreamCatalog rejects a stale default for a provider in the installed
   expect(() => buildStreamCatalog(catalog, {xai: 'grok-stale'}, path)).toThrow('missing from the installed pi-ai catalog')
  }))
 
-test('installed pi defaults are validated against pi-ai and include the current xAI preference', () =>
+test('installed pi defaults are validated against the installed pi-ai catalog', () =>
  withTempDir(async path => {
   const packageRoot = resolve(import.meta.dir, '..', 'node_modules', '@earendil-works')
   const result = await buildStreamCatalogFromModules(resolve(packageRoot, 'pi-ai', 'dist', 'models.generated.js'), resolve(packageRoot, 'pi-coding-agent', 'dist', 'core', 'model-resolver.js'), path)
-  expect(result.defaults.xai).toBe('grok-4.6')
-  expect(result.catalog.xai[result.defaults.xai]?.id).toBe('grok-4.6')
+  expect(result.defaults.xai).toStartWith('grok-')
+  expect(Object.values(result.catalog.xai).map(model => model.id)).toContain(result.defaults.xai)
   expect(Object.keys(result.catalog).length).toBeGreaterThan(20)
  }))

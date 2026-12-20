@@ -5,10 +5,7 @@
 - Close the atomic-generation human review gate (permissions, manifests, rollback receipts, dispatcher diff). Implementation, offline gates and the live upgrade are done; remaining items are tracked in [ATOMIC-UPGRADE-PLAN.md § Implementation status](ATOMIC-UPGRADE-PLAN.md#implementation-status).
 - Profile cold transformation and normal multi-turn sessions (including FFF, event-loop delay, and context serialization) before making further caching or SDK substitutions. See the [runtime anatomy report](bench/history/runtime-boundaries-v1/README.md#next-first-principles-work).
 
-## Installer blockers found 2026-12-20
+## Pinned old Pi versions
 
-`bash test.sh` stops at stage 1 of 14 on a machine with Bun 1.5.1-canary.1, host Pi 1.10.0 and no `npm`. An untouched `10abfca` stops the same way, so these are not caused by the [patch planning change](bench/history/offset-patch-planner-v1/README.md).
-
-- Resolving a channel tag such as `@ff-labs/pi-fff@nightly` requires `npm`; a Bun-only machine cannot run a default install.
-- With FFF pinned, a host Pi 1.10.0 cannot be matched: `pi-client`, `pi-protocol` and `pi-server` publish no 1.10.0, and the installer expects one version across the package set.
-- With Pi pinned to 1.0.0 (the last validated version), compilation fails because `pi-codemode` no longer exports what `pi-coding-agent@1.0.0` imports.
+- `TIA_PI_PACKAGE_VERSION=1.0.0` does not compile: `pi-coding-agent@1.0.0` declares `^1.0.0` ranges, which now resolve `pi-codemode` to a release that no longer exports what 1.0.0 imports. A host Pi 1.0.0 is unaffected, because its installed versions are copied. Pin a release that declares exact versions (1.10.0 does), or add a per-package override if an old pin is needed.
+- tia's `read` text differs from stock Pi 1.10.0 in its truncation notices: stock counts a final newline as an extra empty line and reports the file's total line count (`[Showing lines 1-2000 of 5001 …]`, `[N more lines in file …]`), which needs a scan of the whole file; tia stops reading at the window. Matching it would cost the windowed read its speed advantage on large files, so it is left as a decision.

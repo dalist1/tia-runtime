@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import {appendFileSync, chmodSync, cpSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, writeFileSync} from 'node:fs'
-import {join, resolve} from 'node:path'
+import {dirname, join, relative, resolve} from 'node:path'
 import {buildPi, compileOptions} from './build-pi.ts'
 import {resolvePiAi} from './resolve-pi-ai.ts'
 import {pinNativeHelpers} from './runtime-resources.ts'
 import {directory, inventory, readGeneration, selection, sha256, shellQuote, type FaultHook} from './runtime-store.ts'
 
 export type RuntimeAssets = {schemaVersion: 1; version: string; optimization: string; files: Record<string, string>; shippedFastTools: string[]}
-export const piPackages = ['pi-coding-agent', 'pi-agent-core', 'pi-ai', 'pi-tui', 'pi-server', 'pi-client', 'pi-protocol', 'pi-telemetry']
+const piName = '@earendil-works/pi-coding-agent'
+const piScope = '@earendil-works/'
 const exactVersion = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/
 export function flag(env: NodeJS.ProcessEnv, name: string, fallback: boolean) {
  const value = env[name]
@@ -62,16 +63,16 @@ export async function command(args: string[], cwd: string, log: string, env = cl
 export async function versionFor(pkg: string, requested: string, cwd: string, log: string) {
  if (exactVersion.test(requested)) return requested
  assert(/^[\w.-]+$/.test(requested), 'Select an exact package version or channel tag')
- assert(Bun.which('npm'), `npm is required to resolve ${pkg}@${requested}; pin an exact version instead`)
+ const view = async (target: string, property: string) => JSON.parse(await command([process.execPath, 'info', target, property, '--json'], cwd, log, undefined, 20000))
  if (requested === 'latest') {
-  const result = JSON.parse(await command(['npm', 'view', pkg, 'time', '--json', '--fetch-timeout=10000', '--fetch-retries=0'], cwd, log, undefined, 20000))
+  const result = await view(pkg, 'time')
   const candidates = Object.entries(result)
    .filter(([v, date]) => exactVersion.test(v) && typeof date === 'string' && Number.isFinite(Date.parse(date)))
    .sort((a, b) => Date.parse(String(b[1])) - Date.parse(String(a[1])))
   assert(candidates.length, 'Registry supplied no dated versions')
   return candidates[0][0]
  }
- const version = JSON.parse(await command(['npm', 'view', `${pkg}@${requested}`, 'version', '--json', '--fetch-timeout=10000', '--fetch-retries=0'], cwd, log, undefined, 20000))
+ const version = await view(`${pkg}@${requested}`, 'version')
  assert(typeof version === 'string' && exactVersion.test(version), 'Registry did not resolve one version')
  return version
 }
@@ -80,7 +81,7 @@ export function hostPiPackageDir(env: NodeJS.ProcessEnv) {
 }
 function packageVersion(directory: string) {
  const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
- assert.equal(manifest.name, '@earendil-works/pi-coding-agent', `Not a Pi package: ${directory}`)
+ assert.equal(manifest.name, piName, `Not a Pi package: ${directory}`)
  assert(exactVersion.test(manifest.version), `Invalid Pi version in ${directory}`)
  const version: string = manifest.version
  return version
@@ -136,6 +137,49 @@ function lockfile(directory: string) {
 function installedVersion(directory: string, name: string) {
  return JSON.parse(readFileSync(join(directory, 'node_modules', name, 'package.json'), 'utf8')).version
 }
+const scopedName = (path: string) => path.slice(path.lastIndexOf(piScope))
+export function piPackageSet(root: string) {
+ const modules = join(root, 'node_modules')
+ const packages: Record<string, string> = {}
+ const visit = (directory: string) => {
+  const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
+  packages[relative(modules, directory)] = manifest.version
+  for (const [name, range] of Object.entries<string>({...manifest.optionalDependencies, ...manifest.dependencies})) {
+   if (!name.startsWith(piScope)) continue
+   let from = directory
+   while (!existsSync(join(from, 'node_modules', name, 'package.json'))) {
+    assert(from !== root && from !== dirname(from), `${manifest.name}@${manifest.version} requires ${name}, which is not installed`)
+    from = dirname(from)
+   }
+   const target = join(from, 'node_modules', name)
+   const version: string = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).version
+   assert(Bun.semver.satisfies(version, range), `${manifest.name}@${manifest.version} requires ${name}@${range}, but ${version} is installed`)
+   if (packages[relative(modules, target)] === undefined) visit(target)
+  }
+ }
+ visit(join(modules, piName))
+ return Object.fromEntries(Object.entries(packages).sort(([a], [b]) => a.localeCompare(b)))
+}
+export function hostPiVersions(packageDir: string) {
+ const root = resolve(packageDir, '../../..')
+ let packages
+ try {
+  if (realpathSync(join(root, 'node_modules', piName)) !== realpathSync(packageDir)) return undefined
+  packages = piPackageSet(root)
+ } catch {
+  return undefined
+ }
+ const versions = new Map<string, Set<string>>()
+ for (const [path, version] of Object.entries(packages)) versions.set(scopedName(path), (versions.get(scopedName(path)) ?? new Set()).add(version))
+ return Object.fromEntries([...versions].filter(([name, set]) => name !== piName && set.size === 1).map(([name, set]) => [name, [...set][0]]))
+}
+async function installPiPackages(directory: string, piVersion: string, log: string, overrides: Record<string, string> = {}) {
+ writeFileSync(join(directory, 'package.json'), JSON.stringify({private: true, dependencies: {[piName]: piVersion}, ...(Object.keys(overrides).length ? {overrides} : {})}, null, 1))
+ await command([process.execPath, 'install', '--ignore-scripts', '--backend=copyfile', '--save-text-lockfile'], directory, log)
+ const packages = piPackageSet(directory)
+ for (const [path, version] of Object.entries(packages)) assert.equal(version, scopedName(path) === piName ? piVersion : (overrides[scopedName(path)] ?? version), `Unsynchronized ${path}`)
+ return packages
+}
 export async function buildRuntime(root: string, generation: string, assetsDir: string, manifest: RuntimeAssets, log: string, env: NodeJS.ProcessEnv, phase: FaultHook, launcher = join(root, 'tia')) {
  const source = join(generation, 'source')
  directory(source)
@@ -152,7 +196,7 @@ export async function buildRuntime(root: string, generation: string, assetsDir: 
  const selected = selectPi(root, env)
  const requested = selected.requested
  if (selected.source !== 'latest') console.error(`Pi ${requested} selected from ${selected.source === 'pinned' ? 'TIA_PI_PACKAGE_VERSION' : selected.source === 'host' ? `the host Pi at ${selected.hostPackageDir}` : 'PI_PACKAGE_DIR'}; installing an isolated registry package set.`)
- const piVersion = await versionFor('@earendil-works/pi-coding-agent', requested, generation, log)
+ const piVersion = await versionFor(piName, requested, generation, log)
  const fffSource = env.TIA_FFF_SOURCE ?? previousDetails.fff?.source ?? (existsSync(join(root, 'fff-source.txt')) ? readFileSync(join(root, 'fff-source.txt'), 'utf8').trim() : 'vanilla')
  assert(['vanilla', 'fork'].includes(fffSource), 'FFF source must be vanilla or fork')
  const fff: {enabled: boolean; source: string; requested?: string; version?: string; packages?: Record<string, string>; lockSha256?: string} = {enabled: flag(env, 'TIA_ENABLE_FFF', previousDetails.fff?.enabled ?? true), source: fffSource}
@@ -166,10 +210,9 @@ export async function buildRuntime(root: string, generation: string, assetsDir: 
  phase('resolved')
  const pi = join(generation, 'pi')
  directory(pi)
- writeFileSync(join(pi, 'package.json'), JSON.stringify({private: true, dependencies: Object.fromEntries(piPackages.map(name => [`@earendil-works/${name}`, piVersion]))}, null, 1))
- await command([process.execPath, 'install', '--ignore-scripts', '--backend=copyfile', '--save-text-lockfile'], pi, log)
- for (const name of piPackages) assert.equal(installedVersion(pi, `@earendil-works/${name}`), piVersion, `Unsynchronized @earendil-works/${name}`)
- const packageDir = join(pi, 'node_modules/@earendil-works/pi-coding-agent')
+ const hostVersions = selected.source === 'host' && piVersion === requested ? hostPiVersions(selected.hostPackageDir!) : undefined
+ const piPackages = await installPiPackages(pi, piVersion, log, hostVersions)
+ const packageDir = join(pi, 'node_modules', piName)
  const piAi = resolvePiAi(packageDir).directory
  const piLockSha256 = lockfile(pi)
  phase('packages')
@@ -269,7 +312,7 @@ export async function buildRuntime(root: string, generation: string, assetsDir: 
  return {
   piVersion,
   details: {
-   pi: {version: piVersion, requested, source: selected.source, ...(selected.hostPackageDir ? {hostPackageDir: selected.hostPackageDir} : {}), packages: Object.fromEntries(piPackages.map(name => [`@earendil-works/${name}`, piVersion])), lockSha256: piLockSha256},
+   pi: {version: piVersion, requested, source: selected.source, ...(selected.hostPackageDir ? {hostPackageDir: selected.hostPackageDir} : {}), packages: piPackages, resolution: hostVersions ? 'host' : 'declared', lockSha256: piLockSha256},
    fff,
    build,
    extensions,
