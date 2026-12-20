@@ -14,8 +14,8 @@
   "install:zig": "bash scripts/install-zig.sh",
   "lint:scripts": "bun lint scripts/*.ts bench/*.ts --max-warnings=0",
   "typecheck": "bun check",
-  "fmt:check": "bun format --check scripts/*.ts bench/*.ts bench/history/*.json package.json .oxlintrc.json tsconfig.json",
-  "fmt": "bun format scripts/*.ts bench/*.ts bench/history/*.json package.json .oxlintrc.json tsconfig.json"
+  "fmt:check": "bun fmt --check scripts/*.ts bench/*.ts bench/history/*.json package.json .oxlintrc.json tsconfig.json",
+  "fmt:write": "bun fmt scripts/*.ts bench/*.ts bench/history/*.json package.json .oxlintrc.json tsconfig.json"
  },
  "devDependencies": {
   "@earendil-works/pi-ai": "0.85.0",
