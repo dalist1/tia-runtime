@@ -1,0 +1,63 @@
+{
+ "schemaVersion": 1,
+ "createdAt": "2026-12-20T18:36:33.313Z",
+ "scope": "Per-operation fast-tool latency and old-versus-new equivalence; synthetic offline workloads, no provider requests, no agent loop.",
+ "baseline": {
+  "commit": "10abfca",
+  "sha256": "20884253e27a584df1a4c3ef9b8c5272aa628224b8a6b42af12012616ed2d320"
+ },
+ "candidate": {
+  "sha256": "90bd5986f9cf8d18e182ee6a9da0c48c94cec59df4cf91a1c9cbf68f89165642"
+ },
+ "runs": [
+  {
+   "name": "pinned",
+   "cpuAffinity": "2",
+   "startedAt": "2026-12-20T18:23:11.489Z",
+   "finishedAt": "2026-12-20T18:28:32.832Z",
+   "checks": 49920,
+   "failures": 0
+  },
+  {
+   "name": "unpinned",
+   "cpuAffinity": "0-15",
+   "startedAt": "2026-12-20T18:29:09.659Z",
+   "finishedAt": "2026-12-20T18:33:49.916Z",
+   "checks": 49920,
+   "failures": 0
+  }
+ ],
+ "files": [
+  {
+   "path": "baseline-extension.ts.gz",
+   "sha256": "5dd8f5201a60668e9913b53b376e2f7a9ba34f8aae541677a8d383f8b33dcb52",
+   "bytes": 19101
+  },
+  {
+   "path": "candidate-extension.ts.gz",
+   "sha256": "380b3824f52584181a58bdef75269b9aaba6beb450c1626e557c8aae4113dcee",
+   "bytes": 20048
+  },
+  {
+   "path": "differential.ts.gz",
+   "sha256": "6af1d8f2857f54d70b83b2bb991abaa774da0defb11f937e8c656a4a1a0baf0a",
+   "bytes": 2558
+  },
+  {
+   "path": "differential.txt.gz",
+   "sha256": "d9d3fa112e6c3aa465ea6b84aacbfbc0f853d952cfcffd3e82b20eba1846d142",
+   "bytes": 537
+  },
+  {
+   "path": "tools-pinned.json.gz",
+   "sha256": "c08d0ee39f845859a4b3ad90420f67aae2a52329774340a34828ba79bf44d5c2",
+   "bytes": 275773
+  },
+  {
+   "path": "tools-unpinned.json.gz",
+   "sha256": "f5b8a6b531355d7f3e751affcedf1a5886b045a311e1e609275bc5313e78c39f",
+   "bytes": 272823
+  }
+ ],
+ "note": "The two benchmark result files have the checkout path replaced by <repo>; no other byte differs from the harness output."
+}

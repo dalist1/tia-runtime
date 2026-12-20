@@ -25,6 +25,8 @@ const workloads = [
  'edit-100KB-verified-diff',
  'patch-100KB-numbered',
  'patch-10-file-verified',
+ 'patch-10-file-unnumbered',
+ 'multi-edit-5-file-verified',
  'edit-render-collapsed',
  'edit-render-expanded'
 ]
@@ -130,12 +132,17 @@ async function worker(source: string, iterations: number, warmup: number, worklo
    )
   }
   if (workload.startsWith('patch-')) {
-   const count = workload === 'patch-10-file-verified' ? 10 : 1
+   const count = workload === 'patch-100KB-numbered' ? 1 : 10
+   const unnumbered = workload === 'patch-10-file-unnumbered'
    const filler = `${'f'.repeat(99)}\n`.repeat(500)
    const payloads = [`${filler}BEFORE\n${filler}`, `${filler}AFTER!\n${filler}`]
    const names = Array.from({length: count}, (_, index) => `patch-${index}.txt`)
    for (const name of names) writeFileSync(join(work, name), payloads[0])
-   const patches = [0, 1].map(index => names.map(name => `--- a/${name}\n+++ b/${name}\n@@ -501 +501 @@\n-${index ? 'AFTER!' : 'BEFORE'}\n+${index ? 'BEFORE' : 'AFTER!'}\n`).join(''))
+   const patches = [0, 1].map(index => {
+    const change = `-${index ? 'AFTER!' : 'BEFORE'}\n+${index ? 'BEFORE' : 'AFTER!'}\n`
+    if (unnumbered) return `*** Begin Patch\n${names.map(name => `*** Update File: ${name}\n@@\n${change}`).join('')}*** End Patch`
+    return names.map(name => `--- a/${name}\n+++ b/${name}\n@@ -501 +501 @@\n${change}`).join('')
+   })
    await measure(
     workload,
     Buffer.byteLength(payloads[0]) * count,
@@ -143,6 +150,26 @@ async function worker(source: string, iterations: number, warmup: number, worklo
     (result, index) => {
      assert.equal(result.details.verified, true)
      assert.equal(result.details.files, count)
+     for (const name of names) assert.equal(readFileSync(join(work, name), 'utf8'), payloads[(index + 1) % 2])
+    }
+   )
+  }
+  if (workload === 'multi-edit-5-file-verified') {
+   const filler = `${'f'.repeat(99)}\n`.repeat(500)
+   const payloads = [`${filler}BEFORE\n${filler}`, `${filler}AFTER!\n${filler}`]
+   const names = Array.from({length: 5}, (_, index) => `multi-${index}.txt`)
+   for (const name of names) writeFileSync(join(work, name), payloads[0])
+   await measure(
+    workload,
+    Buffer.byteLength(payloads[0]) * names.length,
+    index =>
+     ext.fastEdit(
+      work,
+      names.map(name => ({path: name, oldText: index % 2 ? 'AFTER!\n' : 'BEFORE\n', newText: index % 2 ? 'BEFORE\n' : 'AFTER!\n'}))
+     ),
+    (result, index) => {
+     assert.equal(result.details.verified, true)
+     assert.equal(result.details.files, names.length)
      for (const name of names) assert.equal(readFileSync(join(work, name), 'utf8'), payloads[(index + 1) % 2])
     }
    )

@@ -99,6 +99,12 @@ Thresholds count UTF-16 code units. Text bypasses the control timer. Verificatio
 
 ## Other benchmarks
 
+[Patch planning review](bench/history/offset-patch-planner-v1/README.md): planning patches by
+offset makes a ten-file patch 1.46× faster pinned to one CPU and 1.92× unpinned, and a
+five-file multi-edit 1.34× and 1.62×. Reads, writes, single edits and rendering are
+unchanged. This is per-operation latency; the full tool loop was not re-measured. The same
+review records two encoding defects fixed in patch and multi-edit.
+
 [Fast-tool correctness review](bench/history/fast-tools-review-v1/README.md): multi-file patch
 regressions, fault-injected writes, shell parity, and a measured 1.34× ten-file-patch
 speedup. Atomic exact edits add about 0.06 ms median latency; read/write changes were

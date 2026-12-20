@@ -1,3 +1,4 @@
+import {isUtf8} from 'node:buffer'
 import {closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {basename, dirname, join, resolve} from 'node:path'
@@ -153,25 +154,6 @@ function lineStarts(text: string) {
  return starts
 }
 
-function lineEnd(text: string, starts: number[], index: number) {
- if (index + 1 < starts.length) return starts[index + 1] - 1
- return text.charCodeAt(text.length - 1) === 10 ? text.length - 1 : text.length
-}
-
-function linesEqual(left: string, leftStarts: number[], leftIndex: number, right: string, rightStarts: number[], rightIndex: number) {
- const leftStart = leftStarts[leftIndex]
- const rightStart = rightStarts[rightIndex]
- const leftEnd = lineEnd(left, leftStarts, leftIndex)
- const rightEnd = lineEnd(right, rightStarts, rightIndex)
- const length = leftEnd - leftStart
- if (length !== rightEnd - rightStart) return false
- return left.slice(leftStart, leftEnd) === right.slice(rightStart, rightEnd)
-}
-
-function lineText(text: string, starts: number[], index: number) {
- return text.slice(starts[index], lineEnd(text, starts, index))
-}
-
 function countNewlines(text: string, start = 0, end = text.length) {
  let count = 0
  let newline = text.indexOf('\n', start)
@@ -210,6 +192,10 @@ function appendDiffRange(lines: string[], text: string, start: number, end: numb
  }
 }
 
+function lineStartBefore(text: string, nextLineStart: number) {
+ return nextLineStart < 2 ? 0 : text.lastIndexOf('\n', nextLineStart - 2) + 1
+}
+
 function alignedLineDiff(before: string, after: string, hint: DiffHint) {
  if (hint.beforeStart !== hint.afterStart || !isLineBoundary(before, hint.beforeStart) || !isLineBoundary(before, hint.beforeEnd) || !isLineBoundary(after, hint.afterStart) || !isLineBoundary(after, hint.afterEnd)) return undefined
  const prefix = countNewlines(before, 0, hint.beforeStart)
@@ -224,15 +210,15 @@ function alignedLineDiff(before: string, after: string, hint: DiffHint) {
   const beforeFirstEnd = before.indexOf('\n', hint.beforeStart)
   const afterFirstEnd = after.indexOf('\n', hint.afterStart)
   if (rangeLineEqual(before, hint.beforeStart, beforeFirstEnd, after, hint.afterStart, afterFirstEnd)) return undefined
-  const beforeLastStart = before.lastIndexOf('\n', hint.beforeEnd - 2) + 1
-  const afterLastStart = after.lastIndexOf('\n', hint.afterEnd - 2) + 1
+  const beforeLastStart = lineStartBefore(before, hint.beforeEnd)
+  const afterLastStart = lineStartBefore(after, hint.afterEnd)
   if (rangeLineEqual(before, beforeLastStart, hint.beforeEnd - 1, after, afterLastStart, hint.afterEnd - 1)) return undefined
  }
 
  const context = 4
  const contextBefore = Math.min(context, prefix)
  let contextStart = hint.beforeStart
- for (let i = 0; i < contextBefore; i += 1) contextStart = before.lastIndexOf('\n', contextStart - 2) + 1
+ for (let i = 0; i < contextBefore; i += 1) contextStart = lineStartBefore(before, contextStart)
  let contextEnd = hint.afterEnd
  let contextAfter = 0
  while (contextAfter < context && contextEnd < after.length) {
@@ -252,33 +238,90 @@ function alignedLineDiff(before: string, after: string, hint: DiffHint) {
  return lines.join('\n')
 }
 
+function commonPrefixLength(left: string, right: string, limit: number) {
+ let length = 0
+ for (const size of [4096, 64]) {
+  while (length + size <= limit && left.slice(length, length + size) === right.slice(length, length + size)) length += size
+ }
+ while (length < limit && left.charCodeAt(length) === right.charCodeAt(length)) length += 1
+ return length
+}
+
+function commonSuffixLength(left: string, leftEnd: number, right: string, rightEnd: number, limit: number) {
+ let length = 0
+ for (const size of [4096, 64]) {
+  while (length + size <= limit && left.slice(leftEnd - length - size, leftEnd - length) === right.slice(rightEnd - length - size, rightEnd - length)) length += size
+ }
+ while (length < limit && left.charCodeAt(leftEnd - length - 1) === right.charCodeAt(rightEnd - length - 1)) length += 1
+ return length
+}
+
+function textStop(text: string) {
+ return text.charCodeAt(text.length - 1) === 10 ? text.length - 1 : text.length
+}
+
 function lineDiff(before: string | null, after: string | null, hint?: DiffHint) {
  const beforeText = before ?? ''
  const afterText = after ?? ''
  const aligned = hint && before !== null && after !== null ? alignedLineDiff(beforeText, afterText, hint) : undefined
  if (aligned !== undefined) return aligned
- const beforeLines = lineStarts(beforeText)
- const afterLines = lineStarts(afterText)
+ const beforeStop = textStop(beforeText)
+ const afterStop = textStop(afterText)
+ const comparable = beforeText.length > 0 && afterText.length > 0
+ const limit = comparable ? Math.min(beforeStop, afterStop) : 0
+ const sharedStart = commonPrefixLength(beforeText, afterText, limit)
+ const sharedEnd = commonSuffixLength(beforeText, beforeStop, afterText, afterStop, limit)
+ const startNewlines = countNewlines(beforeText, 0, sharedStart)
+ const endNewlines = countNewlines(beforeText, beforeStop - sharedEnd, beforeStop)
+ const lineCount = (text: string, stop: number) => {
+  if (text.length === 0) return 0
+  if (sharedStart + sharedEnd > stop) return 1 + startNewlines + countNewlines(text, sharedStart, stop)
+  return 1 + startNewlines + countNewlines(text, sharedStart, stop - sharedEnd) + endNewlines
+ }
+ const beforeLines = lineCount(beforeText, beforeStop)
+ const afterLines = lineCount(afterText, afterStop)
 
  let prefix = 0
- while (prefix < beforeLines.length && prefix < afterLines.length && linesEqual(beforeText, beforeLines, prefix, afterText, afterLines, prefix)) prefix += 1
-
  let suffix = 0
- while (suffix < beforeLines.length - prefix && suffix < afterLines.length - prefix && linesEqual(beforeText, beforeLines, beforeLines.length - 1 - suffix, afterText, afterLines, afterLines.length - 1 - suffix)) suffix += 1
+ let changeStart = 0
+ if (comparable) {
+  const endsLine = (sharedStart === beforeStop || beforeText.charCodeAt(sharedStart) === 10) && (sharedStart === afterStop || afterText.charCodeAt(sharedStart) === 10)
+  prefix = startNewlines + (endsLine ? 1 : 0)
+  changeStart = endsLine ? sharedStart + 1 : startNewlines ? beforeText.lastIndexOf('\n', sharedStart - 1) + 1 : 0
+  const startsLine = (sharedEnd === beforeStop || beforeText.charCodeAt(beforeStop - sharedEnd - 1) === 10) && (sharedEnd === afterStop || afterText.charCodeAt(afterStop - sharedEnd - 1) === 10)
+  suffix = Math.min(endNewlines + (startsLine ? 1 : 0), beforeLines - prefix, afterLines - prefix)
+ }
 
  const context = 4
  const start = Math.max(0, prefix - context)
- const beforeEnd = Math.min(beforeLines.length, beforeLines.length - suffix + context)
- const afterEnd = Math.min(afterLines.length, afterLines.length - suffix + context)
- const width = String(Math.max(beforeLines.length, afterLines.length, 1)).length
+ const beforeEnd = Math.min(beforeLines, beforeLines - suffix + context)
+ const afterEnd = Math.min(afterLines, afterLines - suffix + context)
+ const width = String(Math.max(beforeLines, afterLines, 1)).length
  const lines: string[] = []
 
  if (start > 0) lines.push(` ${''.padStart(width)} ...`)
- for (let i = start; i < prefix; i += 1) lines.push(` ${String(i + 1).padStart(width)} ${lineText(beforeText, beforeLines, i)}`)
- for (let i = prefix; i < beforeLines.length - suffix; i += 1) lines.push(`-${String(i + 1).padStart(width)} ${lineText(beforeText, beforeLines, i)}`)
- for (let i = prefix; i < afterLines.length - suffix; i += 1) lines.push(`+${String(i + 1).padStart(width)} ${lineText(afterText, afterLines, i)}`)
- for (let i = afterLines.length - suffix; i < afterEnd; i += 1) lines.push(` ${String(i + 1).padStart(width)} ${lineText(afterText, afterLines, i)}`)
- if (afterEnd < afterLines.length || beforeEnd < beforeLines.length) lines.push(` ${''.padStart(width)} ...`)
+ const leading: string[] = []
+ let end = changeStart - 1
+ for (let i = prefix - 1; i >= start; i -= 1) {
+  const lineStart = end <= 0 ? 0 : beforeText.lastIndexOf('\n', end - 1) + 1
+  leading.push(` ${String(i + 1).padStart(width)} ${beforeText.slice(lineStart, end)}`)
+  end = lineStart - 1
+ }
+ for (let i = leading.length - 1; i >= 0; i -= 1) lines.push(leading[i])
+ const append = (text: string, stop: number, from: number, first: number, last: number, marker: string) => {
+  let position = from
+  for (let i = first; i < last; i += 1) {
+   const newline = text.indexOf('\n', position)
+   const lineStop = newline === -1 ? stop : newline
+   lines.push(`${marker}${String(i + 1).padStart(width)} ${text.slice(position, lineStop)}`)
+   position = lineStop + 1
+  }
+  return position
+ }
+ append(beforeText, beforeStop, changeStart, prefix, beforeLines - suffix, '-')
+ const unchanged = append(afterText, afterStop, changeStart, prefix, afterLines - suffix, '+')
+ append(afterText, afterStop, unchanged, afterLines - suffix, afterEnd, ' ')
+ if (afterEnd < afterLines || beforeEnd < beforeLines) lines.push(` ${''.padStart(width)} ...`)
 
  return lines.join('\n')
 }
@@ -749,14 +792,47 @@ function normalizedLine(line: string) {
   .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, ' ')
 }
 
-function findChunk(lines: string[], pattern: string[], start: number, eof: boolean, preferred?: number) {
- const end = lines.length - pattern.length
+type PatchLineSource = {content: string; starts: number[]; count: number}
+
+function patchLineSource(content: string): PatchLineSource {
+ const starts = lineStarts(content)
+ return {content, starts, count: starts.length}
+}
+
+function patchRecordEnd(source: PatchLineSource, index: number) {
+ return index + 1 < source.count ? source.starts[index + 1] : source.content.length
+}
+
+function patchTextEnd(source: PatchLineSource, index: number) {
+ const end = patchRecordEnd(source, index)
+ if (source.content.charCodeAt(end - 1) !== 10) return end
+ return end - 2 >= source.starts[index] && source.content.charCodeAt(end - 2) === 13 ? end - 2 : end - 1
+}
+
+function patchLineAt(source: PatchLineSource, index: number) {
+ return source.content.slice(source.starts[index], patchTextEnd(source, index))
+}
+
+function exactChunkAt(source: PatchLineSource, pattern: string[], at: number) {
+ for (let index = 0; index < pattern.length; index += 1) {
+  const start = source.starts[at + index]
+  if (patchTextEnd(source, at + index) - start !== pattern[index].length || !source.content.startsWith(pattern[index], start)) return false
+ }
+ return true
+}
+
+function trimmedLineEnd(line: string) {
+ return line.trimEnd()
+}
+
+function findChunk(source: PatchLineSource, pattern: string[], start: number, eof: boolean, preferred?: number) {
+ const end = source.count - pattern.length
  if (eof && end < start) return undefined
  const searchStart = eof ? end : start
- for (const normalize of [(line: string) => line, (line: string) => line.trimEnd(), normalizedLine]) {
-  const expected = pattern.map(normalize)
-  const matchesAt = (at: number) => at >= searchStart && at <= end && expected.every((line, index) => normalize(lines[at + index]) === line)
-  if (preferred !== undefined && matchesAt(preferred)) return preferred
+ for (const normalize of [undefined, trimmedLineEnd, normalizedLine]) {
+  const expected = normalize ? pattern.map(normalize) : pattern
+  const matchesAt = normalize ? (at: number) => expected.every((line, index) => normalize(patchLineAt(source, at + index)) === line) : (at: number) => exactChunkAt(source, pattern, at)
+  if (preferred !== undefined && preferred >= searchStart && preferred <= end && matchesAt(preferred)) return preferred
   let found: number | undefined
   for (let i = searchStart; i <= end; i += 1) {
    if (!matchesAt(i)) continue
@@ -772,21 +848,21 @@ function leadingWhitespace(line: string) {
  return line.match(/^\s*/)?.[0] ?? ''
 }
 
-function preserveMatchedIndent(actualLines: string[], expectedLines: string[], newLines: string[]) {
+function preserveMatchedIndent(source: PatchLineSource, found: number, expectedLines: string[], newLines: string[]) {
  const expectedAnchor = expectedLines.find(line => line.trim().length > 0)
  if (expectedAnchor === undefined || leadingWhitespace(expectedAnchor).length > 0) return newLines
- const actualAnchorIndex = expectedLines.findIndex(line => line === expectedAnchor)
- const actualIndent = leadingWhitespace(actualLines[actualAnchorIndex] ?? '')
+ const actualAnchorIndex = found + expectedLines.findIndex(line => line === expectedAnchor)
+ const actualIndent = leadingWhitespace(actualAnchorIndex < source.count ? patchLineAt(source, actualAnchorIndex) : '')
  if (actualIndent.length === 0) return newLines
  return newLines.map(line => (line.trim().length > 0 ? `${actualIndent}${line}` : line))
 }
 
-function nearestPatchPrefixLine(lines: string[], oldLines: string[], start: number) {
+function nearestPatchPrefixLine(source: PatchLineSource, oldLines: string[], start: number) {
  const prefix = oldLines.find(line => line.trim().length > 0)
  if (prefix === undefined) return undefined
  const normalizedPrefix = normalizedLine(prefix)
- for (let i = start; i < lines.length; i += 1) {
-  if (normalizedLine(lines[i]) === normalizedPrefix) return i + 1
+ for (let i = start; i < source.count; i += 1) {
+  if (normalizedLine(patchLineAt(source, i)) === normalizedPrefix) return i + 1
  }
  return undefined
 }
@@ -807,41 +883,45 @@ function patchLineText(line: string) {
  return ending ? line.slice(0, -ending.length) : line
 }
 
-function applyUpdate(path: string, content: string, chunks: PatchChunk[]) {
- const records = content.match(/[^\n]*\n|[^\n]+$/g) ?? []
- const lines = records.map(patchLineText)
+function applyUpdate(path: string, text: string, chunks: PatchChunk[]) {
+ const bom = text.charCodeAt(0) === 0xfeff ? text[0] : ''
+ const content = bom ? text.slice(1) : text
+ const source = patchLineSource(content)
+ const {starts, count} = source
  const firstNewline = content.indexOf('\n')
  const newline = firstNewline > 0 && content.charCodeAt(firstNewline - 1) === 13 ? '\r\n' : '\n'
+ const endsWithNewline = count > 0 && content.charCodeAt(content.length - 1) === 10
  const output: string[] = []
  let cursor = 0
  for (const chunk of chunks) {
   let searchStart = cursor
   if (chunk.anchor) {
-   const anchor = findChunk(lines, [chunk.anchor], cursor, false)
+   const anchor = findChunk(source, [chunk.anchor], cursor, false)
    if (anchor === undefined) throw new Error(`Patch failed in ${path}: section anchor '${chunk.anchor}' was not found.`)
    searchStart = anchor + 1
   }
-  const found = chunk.oldLines.length === 0 ? (chunk.oldStart ?? (chunk.anchor ? searchStart : lines.length)) : findChunk(lines, chunk.oldLines, searchStart, chunk.isEndOfFile || Boolean(chunk.oldNoNewline), chunk.oldStart)
-  if (found === undefined) throw new Error(formatMissingPatchChunkError(path, chunk.oldLines, nearestPatchPrefixLine(lines, chunk.oldLines, cursor)))
-  if (found < cursor || found > lines.length) throw new Error(`Patch failed in ${path}: overlapping or out-of-range hunk.`)
-  if (chunk.oldNoNewline && records.at(-1)?.endsWith('\n')) throw new Error(`Patch failed in ${path}: expected no newline at end of file.`)
-  if (chunk.newNoNewline && found + chunk.oldLines.length !== lines.length) throw new Error(`Patch failed in ${path}: no-newline marker is not at end of file.`)
-  for (let i = cursor; i < found; i += 1) output.push(records[i])
-  const newLines = preserveMatchedIndent(lines.slice(found, found + chunk.oldLines.length), chunk.oldLines, chunk.newLines)
+  const found = chunk.oldLines.length === 0 ? (chunk.oldStart ?? (chunk.anchor ? searchStart : count)) : findChunk(source, chunk.oldLines, searchStart, chunk.isEndOfFile || Boolean(chunk.oldNoNewline), chunk.oldStart)
+  if (found === undefined) throw new Error(formatMissingPatchChunkError(path, chunk.oldLines, nearestPatchPrefixLine(source, chunk.oldLines, cursor)))
+  if (found < cursor || found > count) throw new Error(`Patch failed in ${path}: overlapping or out-of-range hunk.`)
+  if (chunk.oldNoNewline && endsWithNewline) throw new Error(`Patch failed in ${path}: expected no newline at end of file.`)
+  if (chunk.newNoNewline && found + chunk.oldLines.length !== count) throw new Error(`Patch failed in ${path}: no-newline marker is not at end of file.`)
+  if (found > cursor) output.push(content.slice(starts[cursor], found < count ? starts[found] : content.length))
+  const newLines = preserveMatchedIndent(source, found, chunk.oldLines, chunk.newLines)
   for (let i = 0; i < newLines.length; i += 1) {
    const oldIndex = chunk.context[i]
-   output.push(oldIndex >= 0 ? records[found + oldIndex] : newLines[i] + newline)
+   output.push(oldIndex >= 0 ? content.slice(starts[found + oldIndex], patchRecordEnd(source, found + oldIndex)) : newLines[i] + newline)
   }
-  if (newLines.length && found + chunk.oldLines.length === lines.length) {
+  if (newLines.length && found + chunk.oldLines.length === count) {
    const index = output.length - 1
    if (chunk.newNoNewline) output[index] = patchLineText(output[index])
    else if (chunk.oldStart !== undefined) output[index] = patchLineText(output[index]) + newline
-   else if (records.length && chunk.oldLines.length) output[index] = patchLineText(output[index]) + patchLineEnding(records[records.length - 1])
+   else if (count && chunk.oldLines.length) output[index] = patchLineText(output[index]) + patchLineEnding(content)
   }
   cursor = found + chunk.oldLines.length
  }
- for (let i = cursor; i < records.length; i += 1) output.push(records[i])
- return output.map((record, index) => (record.endsWith('\n') || index === output.length - 1 ? record : record + newline)).join('')
+ if (cursor < count) output.push(content.slice(starts[cursor]))
+ const result = output.map((record, index) => (record.endsWith('\n') || index === output.length - 1 ? record : record + newline)).join('')
+ return result ? bom + result : result
 }
 
 async function planPatchOperations(cwd: string, operations: PatchOperation[], readText: (absolutePath: string) => Promise<string>, exists: (absolutePath: string) => Promise<boolean>) {
@@ -1397,18 +1477,19 @@ export async function applyPlannedEdits(plans: Array<PlannedFileEdit | PlannedPa
  return withFileMutationQueues(uniquePaths, () => applyPlannedEditsUnlocked(plans, signal, restore))
 }
 
+async function readEditableText(absolutePath: string) {
+ const bytes = readFileSync(absolutePath)
+ if (!isUtf8(bytes)) throw new Error(`Cannot patch or multi-edit ${absolutePath}: it is not valid UTF-8, and rewriting it as text would change bytes outside the edit.\nFix: use one exact oldText/newText edit, which replaces bytes in place, or use bash.`)
+ return bytes.toString('utf8')
+}
+
 export async function fastPatch(cwd: string, patch: string, signal?: AbortSignal) {
  ensureNotAborted(signal)
  const operations = parsePatch(patch)
  const uniquePaths = [...new Set(operations.flatMap(operation => [resolvePatchPath(cwd, operation.path), ...(operation.kind === 'update' && operation.movePath ? [resolvePatchPath(cwd, operation.movePath)] : [])]))].sort()
  return withFileMutationQueues(uniquePaths, async () => {
   ensureNotAborted(signal)
-  const plans = await planPatchOperations(
-   cwd,
-   operations,
-   path => Bun.file(path).text(),
-   async path => lstatSync(path, {throwIfNoEntry: false}) !== undefined
-  )
+  const plans = await planPatchOperations(cwd, operations, readEditableText, async path => lstatSync(path, {throwIfNoEntry: false}) !== undefined)
   return applyPlannedEditsUnlocked(plans, signal)
  })
 }
@@ -1455,7 +1536,7 @@ export async function fastEdit(cwd: string, edits: MultiReplacementEdit[], signa
  const classicEdits = edits.map(edit => ({path: edit.path!, oldText: edit.oldText, newText: edit.newText}))
  const uniquePaths = [...new Set(classicEdits.map(edit => resolveEditPath(cwd, edit.path)))].sort()
  return withFileMutationQueues(uniquePaths, async () => {
-  const plans = await planClassicEdits(cwd, classicEdits, path => Bun.file(path).text())
+  const plans = await planClassicEdits(cwd, classicEdits, readEditableText)
   return applyPlannedEditsUnlocked(plans, signal)
  })
 }
